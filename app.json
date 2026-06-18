@@ -9,9 +9,15 @@
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
     "ios": {
+      "config": {
+        "googleMapsApiKey": "AIzaSyBB1q9Iv0W-9lFhsfqCUNVHQA7fW04CPcA"
+      },
       "supportsTablet": true
     },
     "android": {
+      "config": {
+        "googleApiKey": "AIzaSyBB1q9Iv0W-9lFhsfqCUNVHQA7fW04CPcA"
+      },
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
@@ -44,5 +50,4 @@
       "typedRoutes": true,
       "reactCompiler": true
     }
-  }
-}
+  }}
