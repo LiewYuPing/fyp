@@ -1,19 +1,22 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect } from '@react-navigation/native';
-import React, { useCallback, useEffect, useState } from 'react';
+import * as Location from 'expo-location';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   KeyboardAvoidingView, Platform,
-  ScrollView,
   StyleSheet,
   Text, TextInput, TouchableOpacity,
   View,
 } from 'react-native';
+import { GooglePlacesAutocomplete } from 'react-native-google-places-autocomplete';
 import MapView, { Marker } from 'react-native-maps';
 
 // Paste your Google Maps API key here (same key from app.json)
 const GOOGLE_MAPS_API_KEY = 'AIzaSyBB1q9Iv0W-9lFhsfqCUNVHQA7fW04CPcA';
+
+const BACKEND_URL = 'https://fyp-ibmq.onrender.com';
 
 // Fallback stations shown even when backend is offline
 const FALLBACK_STATIONS = [
@@ -130,10 +133,15 @@ interface VehicleProfile {
 
 export default function TripPlannerScreen() {
   const [destination, setDestination] = useState('');
+  const [selectedCoords, setSelectedCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [batteryPct, setBatteryPct] = useState('100');
+  const placesRef = useRef<any>(null);
   const [stations, setStations] = useState<Station[]>([]);
   const [profile, setProfile] = useState<VehicleProfile | null>(null);
   const [loading, setLoading] = useState(false);
+
+  const [userLocation, setUserLocation] = useState<{ lat: number; lng: number } | null>(null);
+  const [locationLabel, setLocationLabel] = useState<string>('KL Centre (fallback)');
 
   const [distanceKm, setDistanceKm] = useState<number | null>(null);
   const [durationMin, setDurationMin] = useState<number | null>(null);
@@ -149,7 +157,23 @@ export default function TripPlannerScreen() {
 
   useEffect(() => {
     fetchStations();
+    getLocation();
   }, []);
+
+  const getLocation = async () => {
+    try {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== 'granted') {
+        setLocationLabel('KL Centre (permission denied)');
+        return;
+      }
+      const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+      setUserLocation({ lat: loc.coords.latitude, lng: loc.coords.longitude });
+      setLocationLabel('Your GPS location');
+    } catch {
+      setLocationLabel('KL Centre (GPS unavailable)');
+    }
+  };
 
   const loadProfile = async () => {
     try {
@@ -160,12 +184,15 @@ export default function TripPlannerScreen() {
 
   const fetchStations = async () => {
     try {
-      const res = await fetch(`${BACKEND_URL}/api/stations`);
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5000); // 5s timeout
+      const res = await fetch(`${BACKEND_URL}/api/stations`, { signal: controller.signal });
+      clearTimeout(timeout);
       const data = await res.json();
       // Use backend data if available, otherwise fall back to hardcoded stations
       setStations(data.length > 0 ? data : FALLBACK_STATIONS);
     } catch {
-      // Backend offline — use hardcoded stations so markers always appear
+      // Backend offline or timed out — use hardcoded stations so markers always appear
       setStations(FALLBACK_STATIONS);
     }
   };
@@ -192,25 +219,16 @@ export default function TripPlannerScreen() {
     const usableRange = parseFloat(((pct / 100) * capacityKwh * efficiencyKmKwh).toFixed(1));
     setRangeKm(usableRange);
 
-    // Geocode destination (hardcoded table first, then Google API)
-    const coords = await geocodeDestination(destination);
+    // Use coordinates from autocomplete if available, otherwise geocode the text
+    const coords = selectedCoords ?? await geocodeDestination(destination);
 
     if (coords) {
-      const straightLine = haversineKm(
-        DEFAULT_REGION.latitude, DEFAULT_REGION.longitude,
-        coords.lat, coords.lng
-      );
+      // Use real GPS if available, otherwise fall back to KL centre
+      const fromLat = userLocation?.lat ?? DEFAULT_REGION.latitude;
+      const fromLng = userLocation?.lng ?? DEFAULT_REGION.longitude;
+      const straightLine = haversineKm(fromLat, fromLng, coords.lat, coords.lng);
       const roadDist = parseFloat((straightLine * 1.3).toFixed(1));
       const duration = Math.round((roadDist / 40) * 60);
-      const res = await fetch('http://YOUR_BACKEND_IP:3000/api/route/distance', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-      fromLat: 3.1390, fromLng: 101.6869,  // KL centre (or user's GPS)
-      toLat: coords.lat, toLng: coords.lng,
-      }),
-    });
-      const { roadDistKm, durationMin } = await res.json();
 
       setDistanceKm(roadDist);
       setDurationMin(duration);
@@ -229,10 +247,8 @@ export default function TripPlannerScreen() {
     : '#388e3c';
 
   return (
-    <KeyboardAvoidingView
-      style={styles.container}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
+    <View style={styles.container}>
+      {/* Map fills the full screen and never moves */}
       <MapView style={styles.map} provider="google" initialRegion={DEFAULT_REGION}>
         {stations.map((s) => (
           <Marker
@@ -243,13 +259,21 @@ export default function TripPlannerScreen() {
             pinColor={s.isAvailable ? '#00C853' : '#B0BEC5'}
           />
         ))}
+        {userLocation && (
+          <Marker
+            coordinate={{ latitude: userLocation.lat, longitude: userLocation.lng }}
+            title="You are here"
+            pinColor="#007AFF"
+          />
+        )}
       </MapView>
 
-      <ScrollView
-        style={styles.overlayScroll}
-        contentContainerStyle={styles.overlay}
-        keyboardShouldPersistTaps="handled"
-      >
+      {/* Full-screen overlay that pins the panel to the bottom */}
+      <View style={styles.panelWrapper}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
+        <View style={[styles.overlayScroll, styles.overlay]}>
         <Text style={styles.title}>Smart Trip Planner</Text>
 
         {profile && (
@@ -258,13 +282,49 @@ export default function TripPlannerScreen() {
           </Text>
         )}
 
-        <View style={styles.inputGroup}>
+        <View style={[styles.inputGroup, { zIndex: 10 }]}>
           <Text style={styles.label}>Destination</Text>
-          <TextInput
-            style={styles.input}
+          <GooglePlacesAutocomplete
+            ref={placesRef}
             placeholder="e.g. Pavilion KL"
-            value={destination}
-            onChangeText={setDestination}
+            fetchDetails
+            onPress={(data, details) => {
+              const lat = details?.geometry?.location?.lat ?? 0;
+              const lng = details?.geometry?.location?.lng ?? 0;
+              setDestination(data.description);
+              setSelectedCoords({ lat, lng });
+              setDistanceKm(null);
+              setRangeKm(null);
+              setCanReach(null);
+            }}
+            textInputProps={{
+              onChangeText: (text) => {
+                setDestination(text);
+                setSelectedCoords(null); // clear old coords when user edits manually
+              },
+            }}
+            query={{
+              key: GOOGLE_MAPS_API_KEY,
+              language: 'en',
+              components: 'country:my',
+            }}
+            styles={{
+              container: { flex: 0 },
+              textInput: styles.input,
+              listView: {
+                position: 'absolute',
+                top: 48,          // sits just below the text input
+                left: 0,
+                right: 0,
+                zIndex: 20,
+                elevation: 5,
+                backgroundColor: '#fff',
+                borderRadius: 8,
+              },
+              row: { backgroundColor: '#fff' },
+            }}
+            enablePoweredByContainer={false}
+            keyboardShouldPersistTaps="handled"
           />
         </View>
 
@@ -321,34 +381,39 @@ export default function TripPlannerScreen() {
             ? `${stations.length} charging stations on map`
             : 'Loading stations...'}
         </Text>
+        <Text style={styles.stationCount}>📍 From: {locationLabel}</Text>
         {distanceKm === null && rangeKm !== null && (
           <Text style={styles.stationCount}>
             💡 Try: Pavilion KL, KLCC, Mid Valley, Sunway, Putrajaya, Melaka…
           </Text>
         )}
-      </ScrollView>
-    </KeyboardAvoidingView>
+        </View>
+        </KeyboardAvoidingView>
+      </View>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  map: { ...StyleSheet.absoluteFillObject },
+  map: { ...StyleSheet.absoluteFillObject },  // map fills full screen, never moves
+  panelWrapper: {
+    flex: 1,
+    justifyContent: 'flex-end', // pins panel to bottom
+  },
   overlayScroll: {
-    position: 'absolute',
-    bottom: 30,
-    left: 16,
-    right: 16,
-    maxHeight: '70%',
+    maxHeight: 380,           // panel height — scrollable if content overflows
+    backgroundColor: '#fff',
+    borderTopLeftRadius: 16,
+    borderTopRightRadius: 16,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: -3 },
+    shadowOpacity: 0.12,
+    elevation: 6,
   },
   overlay: {
-    backgroundColor: 'rgba(255,255,255,0.95)',
     padding: 20,
-    borderRadius: 16,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.2,
-    elevation: 6,
+    paddingBottom: 10,
   },
   title: { fontSize: 20, fontWeight: 'bold', textAlign: 'center', marginBottom: 6 },
   profileBadge: { fontSize: 12, color: '#555', textAlign: 'center', marginBottom: 10 },
